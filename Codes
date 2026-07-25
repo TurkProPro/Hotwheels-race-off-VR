@@ -1,0 +1,187 @@
+İstediğin kumanda düzeni tam bir konsol/oyun kolu (gamepad) dinamiği sunduğu için sürüşü çok daha keyifli hale getirecek.
+
+Sistem şu şekilde ayarlandı:
+
+* **Sağ Kumanda Tetik (Trigger):** İleri (Gaz)
+* **Sağ Kumanda Sıkma (Grip/Squeeze):** Geri (Fren/Geri vites)
+* **Sol Kumanda Analog Kol (Thumbstick):** Sağa / Sola Dönüş (Direksiyon)
+
+İşte **iPad Koder** üzerinden doğrudan kopyalayıp çalıştırabileceğin, tam birleştirilmiş ve Türkçe açıklamalı kod bloğu:
+
+```html
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+  <meta charset="UTF-8">
+  <title>Hot Wheels MR - Tam Kontrol Seti</title>
+  <style> body { margin: 0; overflow: hidden; background-color: transparent; } </style>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+</head>
+<body>
+<script type="module">
+  import * as CANNON from 'https://cdn.jsdelivr.net/npm/cannon-es@0.19.0/dist/cannon-es.js';
+
+  let scene, camera, renderer, world;
+  let carBody, carMesh;
+
+  // Hareket Durumları
+  let isMovingForward = false;
+  let isMovingBackward = false;
+  let turnValue = 0; // Sol kumandadan gelen sağ/sol değeri (-1 ile +1 arası)
+
+  init();
+  animate();
+
+  function init() {
+    // ==========================================
+    // 1. THREE.JS VE PASSTHROUGH KURULUMU
+    // ==========================================
+    scene = new THREE.Scene();
+    camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.01, 20);
+
+    // Alpha: true ile Meta Quest 3 kamerasını (Passthrough) görünür yapıyoruz
+    renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.xr.enabled = true;
+    document.body.appendChild(renderer.domElement);
+
+    // Meta Quest için WebXR Başlatma Butonu
+    import('https://cdn.jsdelivr.net/npm/three/examples/jsm/webxr/VRButton.js').then((module) => {
+      document.body.appendChild(module.VRButton.createButton(renderer));
+    });
+
+    const light = new THREE.HemisphereLight(0xffffff, 0xbbbbff, 1);
+    scene.add(light);
+
+    // ==========================================
+    // 2. CANNON.ES FİZİK DÜNYASI
+    // ==========================================
+    world = new CANNON.World();
+    world.gravity.set(0, -9.82, 0); // Dünya yerçekimi
+
+    // ==========================================
+    // 3. RIP ROD ÖLÇÜLERİNDE GRİ KUTU (HITBOX)
+    // ==========================================
+    const carWidth = 0.03;   // 3 cm
+    const carHeight = 0.025; // 2.5 cm
+    const carLength = 0.07;  // 7 cm
+
+    // Fizik Gövdesi (35 gram kütle)
+    const carShape = new CANNON.Box(new CANNON.Vec3(carWidth / 2, carHeight / 2, carLength / 2));
+    carBody = new CANNON.Body({ mass: 0.035 });
+    carBody.addShape(carShape);
+    carBody.position.set(0, 1, -1); // Başlangıçta odada 1m yüksekte
+    
+    // Dönüş yaparken kontrolden çıkıp fırıldak gibi dönmemesi için açısal direnç
+    carBody.angularDamping = 0.6; 
+    world.addBody(carBody);
+
+    // Görsel Gri Hitbox
+    const carGeometry = new THREE.BoxGeometry(carWidth, carHeight, carLength);
+    const carMaterial = new THREE.MeshStandardMaterial({ color: 0x808080 }); // Gri Mat
+    carMesh = new THREE.Mesh(carGeometry, carMaterial);
+    scene.add(carMesh);
+
+    // ==========================================
+    // 4. KONTROLCÜ TANIMLAMALARI (SAĞ VE SOL)
+    // ==========================================
+    
+    // WebXR diziliminde controller0 ve controller1 el pozisyonlarını dinler
+    const controller0 = renderer.xr.getController(0);
+    const controller1 = renderer.xr.getController(1);
+
+    // İki kumandayı da sahneye ekliyoruz
+    scene.add(controller0);
+    scene.add(controller1);
+
+    // Sağ ve Sol Kumanda Olayları (Event Listeners)
+    function setupControllerEvents(controller) {
+      // Trigger (Tetik) - Sadece SAĞ kumandadaysa İLERİ git
+      controller.addEventListener('selectstart', (e) => {
+        if (getHandedness(e.target) === 'right') isMovingForward = true;
+      });
+      controller.addEventListener('selectend', (e) => {
+        if (getHandedness(e.target) === 'right') isMovingForward = false;
+      });
+
+      // Squeeze (Grip/Sıkma) - Sadece SAĞ kumandadaysa GERİ git
+      controller.addEventListener('squeezestart', (e) => {
+        if (getHandedness(e.target) === 'right') isMovingBackward = true;
+      });
+      controller.addEventListener('squeezeend', (e) => {
+        if (getHandedness(e.target) === 'right') isMovingBackward = false;
+      });
+    }
+
+    setupControllerEvents(controller0);
+    setupControllerEvents(controller1);
+  }
+
+  // Kumandanın Sağ mı Sol mu olduğunu tespit eden yardımcı fonksiyon
+  function getHandedness(controllerTarget) {
+    const session = renderer.xr.getSession();
+    if (session && session.inputSources) {
+      for (const source of session.inputSources) {
+        if (source.targetRaySpace === controllerTarget) {
+          return source.handedness; // 'left' veya 'right' döner
+        }
+      }
+    }
+    return 'right'; // Varsayılan sağ kabul et
+  }
+
+  // ==========================================
+  // 5. OYUN VE FİZİK DÖNGÜSÜ
+  // ==========================================
+  function animate() {
+    renderer.setAnimationLoop(render);
+  }
+
+  function render() {
+    world.step(1 / 60);
+
+    // --- SOL KUMANDA THUMBSTICK (DİREKSİYON) OKUMA ---
+    const session = renderer.xr.getSession();
+    turnValue = 0; // Her karede değeri sıfırla
+
+    if (session && session.inputSources) {
+      for (const source of session.inputSources) {
+        // Özellikle SOL kumandayı arıyoruz
+        if (source.handedness === 'left' && source.gamepad) {
+          // Analog Kol X Ekseni: axes[2] veya axes[0]
+          turnValue = source.gamepad.axes[2] || source.gamepad.axes[0] || 0;
+        }
+      }
+    }
+
+    // --- İLERİ / GERİ KUVVETİ (SAĞ KUMANDA) ---
+    if (isMovingForward) {
+      // Arabanın yerel burnunun baktığı yönü hesaplayıp oraya doğru kuvvet basıyoruz
+      const localForward = new CANNON.Vec3(0, 0, -0.08);
+      const worldForward = carBody.quaternion.vmult(localForward);
+      carBody.applyForce(worldForward, carBody.position);
+    }
+    if (isMovingBackward) {
+      const localBackward = new CANNON.Vec3(0, 0, 0.04);
+      const worldBackward = carBody.quaternion.vmult(localBackward);
+      carBody.applyForce(worldBackward, carBody.position);
+    }
+
+    // --- SAĞA / SOLA DÖNÜŞ (SOL KUMANDA THUMBSTICK) ---
+    // Hassasiyet eşiği (Deadzone): Parmağını hafif dokundurduğunda titremesin
+    if (Math.abs(turnValue) > 0.1) {
+      const turnSpeed = -3.0; // Dönüş hızı
+      carBody.angularVelocity.y = turnValue * turnSpeed;
+    }
+
+    // Three.js görsel kutumuzu, Cannon.es fizik kutumuzun pozisyonuna eşitle
+    carMesh.position.copy(carBody.position);
+    carMesh.quaternion.copy(carBody.quaternion);
+
+    renderer.render(scene, camera);
+  }
+</script>
+</body>
+</html>
+
+```
